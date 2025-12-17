@@ -1,0 +1,21 @@
+@import "tailwindcss";
+@import "./styles/animations.css";
+@config "../tailwind.config.js";
+
+@layer base {
+  body {
+    @apply bg-background text-text-primary;
+  }
+
+  select {
+    color-scheme: dark;
+  }
+
+  option {
+    background-color: #27272a;
+    color: #f4f4f5;
+  }
+}
+
+
+

@@ -1,0 +1,169 @@
+using SekaiLib.Application.DTOs.Chapters;
+using SekaiLib.Application.Interfaces;
+using SekaiLib.Application.Exceptions;
+using SekaiLib.Domain.Interfaces;
+using SekaiLib.Domain.Entities;
+using SekaiLib.Domain.Enums;
+
+namespace SekaiLib.Application.Services;
+
+public class ChapterService : IChapterService
+{
+    private readonly IUnitOfWork _unitOfWork;
+
+    public ChapterService(IUnitOfWork unitOfWork)
+    {
+        _unitOfWork = unitOfWork;
+    }
+
+    public async Task<IEnumerable<ChapterDto>> GetChaptersByTitleAsync(Guid titleId)
+    {
+        var titleExists = await _unitOfWork.Titles.ExistsAsync(titleId);
+        if (!titleExists)
+            throw new NotFoundException("Title", titleId);
+
+        var chapters = await _unitOfWork.Chapters.GetByTitleIdAsync(titleId);
+
+        return chapters
+            .OrderBy(c => c.Number)
+            .Select(c => new ChapterDto(c.Id, c.Number, c.Name, c.PublishedAt, c.IsPremium));
+    }
+
+    public async Task<ChapterContentDto> GetChapterContentAsync(Guid chapterId)
+    {
+        var chapter = await _unitOfWork.Chapters.GetByIdAsync(chapterId);
+        if (chapter == null)
+            throw new NotFoundException("Chapter", chapterId);
+
+        return await BuildChapterContentDto(chapter);
+    }
+
+    public async Task<ChapterContentDto> GetChapterContentByNumberAsync(Guid titleId, int chapterNumber)
+    {
+        var chapter = await _unitOfWork.Chapters.GetByTitleAndNumberAsync(titleId, chapterNumber);
+        if (chapter == null)
+            throw new NotFoundException($"Chapter number {chapterNumber} for Title {titleId} was not found");
+
+        return await BuildChapterContentDto(chapter);
+    }
+
+    private async Task<ChapterContentDto> BuildChapterContentDto(Domain.Entities.Chapter chapter)
+    {
+        var title = await _unitOfWork.Titles.GetByIdAsync(chapter.TitleId);
+        if (title == null)
+            throw new NotFoundException("Title", chapter.TitleId);
+
+        var allChapters = (await _unitOfWork.Chapters.GetByTitleIdAsync(chapter.TitleId))
+            .OrderBy(c => c.Number)
+            .ToList();
+
+        var currentIndex = allChapters.FindIndex(c => c.Number == chapter.Number);
+        int? previousChapterNumber = currentIndex > 0 ? allChapters[currentIndex - 1].Number : null;
+        int? nextChapterNumber = currentIndex < allChapters.Count - 1 ? allChapters[currentIndex + 1].Number : null;
+
+        return new ChapterContentDto(
+            chapter.Id,
+            chapter.Number,
+            chapter.Name,
+            chapter.Content,
+            chapter.PublishedAt,
+            title.Id,
+            title.Name,
+            previousChapterNumber,
+            nextChapterNumber
+        );
+    }
+
+    public async Task<ChapterContentDto> CreateAsync(Guid userId, Guid titleId, CreateChapterRequest request)
+    {
+        var title = await _unitOfWork.Titles.GetByIdAsync(titleId);
+        if (title == null)
+            throw new NotFoundException("Title", titleId);
+
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new UnauthorizedException();
+
+        if (title.PublisherId != userId && user.Role != UserRole.Administrator)
+            throw new ForbiddenException();
+
+        var existingChapter = await _unitOfWork.Chapters.GetByTitleAndNumberAsync(titleId, request.ChapterNumber);
+        if (existingChapter != null)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                { nameof(request.ChapterNumber), new[] { $"Глава з номером {request.ChapterNumber} вже існує" } }
+            });
+
+        var chapter = new Chapter
+        {
+            Id = Guid.NewGuid(),
+            TitleId = titleId,
+            Number = request.ChapterNumber,
+            Name = request.Name,
+            Content = request.Content,
+            IsPremium = request.IsPremium,
+            PublishedAt = DateTime.UtcNow
+        };
+
+        await _unitOfWork.Chapters.AddAsync(chapter);
+        await _unitOfWork.SaveChangesAsync();
+
+        return await BuildChapterContentDto(chapter);
+    }
+
+    public async Task<ChapterContentDto> UpdateAsync(Guid userId, Guid chapterId, UpdateChapterRequest request)
+    {
+        var chapter = await _unitOfWork.Chapters.GetByIdAsync(chapterId);
+        if (chapter == null)
+            throw new NotFoundException("Chapter", chapterId);
+
+        var title = await _unitOfWork.Titles.GetByIdAsync(chapter.TitleId);
+        if (title == null)
+            throw new NotFoundException("Title", chapter.TitleId);
+
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new UnauthorizedException();
+
+        if (title.PublisherId != userId && user.Role != UserRole.Administrator)
+            throw new ForbiddenException();
+
+        if (chapter.Number != request.ChapterNumber)
+        {
+            var existingChapter = await _unitOfWork.Chapters.GetByTitleAndNumberAsync(chapter.TitleId, request.ChapterNumber);
+            if (existingChapter != null && existingChapter.Id != chapterId)
+                throw new ValidationException(new Dictionary<string, string[]> { { nameof(request.ChapterNumber), new[] { $"Глава з номером {request.ChapterNumber} вже існує" } } });
+        }
+
+        chapter.Number = request.ChapterNumber;
+        chapter.Name = request.Name;
+        chapter.Content = request.Content;
+        chapter.IsPremium = request.IsPremium;
+
+        await _unitOfWork.Chapters.UpdateAsync(chapter);
+        await _unitOfWork.SaveChangesAsync();
+
+        return await BuildChapterContentDto(chapter);
+    }
+
+    public async Task DeleteAsync(Guid userId, Guid chapterId)
+    {
+        var chapter = await _unitOfWork.Chapters.GetByIdAsync(chapterId);
+        if (chapter == null)
+            throw new NotFoundException("Chapter", chapterId);
+
+        var title = await _unitOfWork.Titles.GetByIdAsync(chapter.TitleId);
+        if (title == null)
+            throw new NotFoundException("Title", chapter.TitleId);
+
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new UnauthorizedException();
+
+        if (title.PublisherId != userId && user.Role != UserRole.Administrator)
+            throw new ForbiddenException();
+
+        await _unitOfWork.Chapters.DeleteAsync(chapter);
+        await _unitOfWork.SaveChangesAsync();
+    }
+}
